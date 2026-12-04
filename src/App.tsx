@@ -7,6 +7,7 @@ import { CounterDeskView } from './components/CounterDeskView';
 import { KhataCreditView } from './components/KhataCreditView';
 import { InventoryView } from './components/InventoryView';
 import { BhashiniOutreachView } from './components/BhashiniOutreachView';
+import { BhashiniSuiteView } from './components/BhashiniSuiteView';
 import { ImpactRoiView } from './components/ImpactRoiView';
 
 interface BhashiniStatusInfo {
@@ -21,6 +22,7 @@ const TAB_TITLES: Record<WorkspaceTab, string> = {
   counter: 'Counter Desk',
   khata: 'Khata & Credit',
   inventory: 'Inventory',
+  lab: 'Bill & Voice Lab',
   bhashini: 'Bhashini Outreach',
   impact: 'Impact & ROI',
 };
@@ -308,6 +310,15 @@ export default function App() {
               storeState={storeState}
               onAdjustStock={handleAdjustStock}
               onPlaceReorder={handlePlaceReorder}
+            />
+          )}
+
+          {activeTab === 'lab' && (
+            <BhashiniSuiteView
+              storeState={storeState}
+              bhashiniStatus={bhashiniStatus}
+              onStateUpdated={handleStateUpdate}
+              onImportSale={handleRecordManualEntry}
             />
           )}
 

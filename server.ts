@@ -35,13 +35,19 @@ import {
   synthesizeTtsWithBhashini,
   translateWithBhashiniOrFallback,
 } from './server/bhashini.ts';
+import {
+  runOcrBillPipeline,
+  runTextSuitePipeline,
+  runVoiceNotePipeline,
+} from './server/bhashiniSuite.ts';
+import { normalizeTextForTts, runProfanityFilter } from './src/utils/bhashiniPipeline.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '6mb' }));
 
 const ai = createGeminiClient();
 let storeState: StoreState = createInitialStoreState();
@@ -355,11 +361,11 @@ app.post('/api/bhashini/translate', async (req, res) => {
 });
 
 app.post('/api/bhashini/tts', async (req, res) => {
-  const text = String(req.body?.text || '').trim();
+  const rawText = String(req.body?.text || '').trim();
   const langCode = String(req.body?.langCode || 'hi').trim().toLowerCase();
   const gender = req.body?.gender === 'male' ? 'male' : 'female';
 
-  if (!text || text.length > 800) {
+  if (!rawText || rawText.length > 800) {
     res.status(400).json({ error: 'TTS text must be between 1 and 800 characters.' });
     return;
   }
@@ -368,12 +374,150 @@ app.post('/api/bhashini/tts', async (req, res) => {
     return;
   }
 
-  const result = await synthesizeTtsWithBhashini({ text, langCode, gender });
-  res.json({ ok: true, ...result });
+  // Apply Profanity Filter (PF) + Text Normalization (TN) before speech synthesis
+  const pf = runProfanityFilter(rawText);
+  const normalizedText = normalizeTextForTts(pf.cleanText);
+  const result = await synthesizeTtsWithBhashini({ text: normalizedText, langCode, gender });
+  res.json({ ok: true, normalizedText, ...result });
+});
+
+app.post('/api/bhashini/ocr-bill', async (req, res) => {
+  const imageBase64 = String(req.body?.imageBase64 || '').trim();
+  const imageMimeType = String(req.body?.imageMimeType || 'image/png').trim();
+  const targetLang = String(req.body?.targetLang || 'en').trim().toLowerCase();
+
+  if (!imageBase64 || imageBase64.length > 5_000_000) {
+    res.status(400).json({ error: 'Please upload or select a bill image (max 4MB).' });
+    return;
+  }
+  if (!/^image\/(png|jpeg|jpg|webp)$/i.test(imageMimeType)) {
+    res.status(400).json({ error: 'Supported bill image formats: PNG, JPEG, or WebP.' });
+    return;
+  }
+
+  try {
+    const result = await runOcrBillPipeline(ai, storeState, {
+      imageBase64,
+      imageMimeType,
+      targetLang,
+    });
+    if (!storeState.metrics.languagesUsed.includes(result.tld.langCode)) {
+      storeState.metrics.languagesUsed.push(result.tld.langCode);
+    }
+    storeState.actionTrace.unshift({
+      id: `act-${Date.now()}`,
+      timestampIso: new Date().toISOString(),
+      toolName: 'bhashini_ocr_bill',
+      summary: `Scanned paper bill (${result.tld.langCode.toUpperCase()} → ${result.targetLang.toUpperCase()})`,
+      args: { detectedLang: result.tld.langCode, entityCount: result.entities.length },
+      outcome: 'success',
+      outcomeDetail: `OCR + TLD + Transliteration + NER (${result.entities.length} entities)`,
+      latencyMs: result.totalLatencyMs,
+      source: 'bhashini',
+    });
+    broadcastStateToAllWs();
+    res.json({ ok: true, result, state: storeState });
+  } catch (err) {
+    res.status(502).json({
+      error: extractCleanErrorMessage(err, 'Paper bill OCR pipeline failed.'),
+    });
+  }
+});
+
+app.post('/api/bhashini/voice-pipeline', async (req, res) => {
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : undefined;
+  const audioMimeType = typeof req.body?.audioMimeType === 'string' ? req.body.audioMimeType.trim() : 'audio/wav';
+  const fallbackSpokenText =
+    typeof req.body?.fallbackSpokenText === 'string'
+      ? req.body.fallbackSpokenText.trim().slice(0, 800)
+      : undefined;
+  const targetLang = String(req.body?.targetLang || 'en').trim().toLowerCase();
+  const enableDenoiser = req.body?.enableDenoiser !== false;
+  const dspMetrics = typeof req.body?.dspMetrics === 'object' && req.body.dspMetrics ? req.body.dspMetrics : undefined;
+
+  if (!audioBase64 && !fallbackSpokenText) {
+    res.status(400).json({ error: 'Record a voice note or choose a spoken sample first.' });
+    return;
+  }
+  if (audioBase64 && audioBase64.length > 5_000_000) {
+    res.status(400).json({ error: 'Audio recording exceeds 4MB limit.' });
+    return;
+  }
+
+  try {
+    const result = await runVoiceNotePipeline(ai, storeState, {
+      audioBase64,
+      audioMimeType,
+      fallbackSpokenText,
+      targetLang,
+      enableDenoiser,
+      dspMetrics,
+    });
+    if (!storeState.metrics.languagesUsed.includes(result.ald.langCode)) {
+      storeState.metrics.languagesUsed.push(result.ald.langCode);
+    }
+    storeState.actionTrace.unshift({
+      id: `act-${Date.now()}`,
+      timestampIso: new Date().toISOString(),
+      toolName: 'bhashini_voice_pipeline',
+      summary: `Processed voice note (${result.ald.langCode.toUpperCase()} · ${result.gender.label})`,
+      args: { lang: result.ald.langCode, gender: result.gender.label, denoiser: enableDenoiser },
+      outcome: result.profanityCheck.safeToBroadcast ? 'success' : 'warning',
+      outcomeDetail: `VAD + Denoiser + ALD + GC + ASR + ITN + NER (${result.entities.length} entities)`,
+      latencyMs: result.totalLatencyMs,
+      source: 'bhashini',
+    });
+    broadcastStateToAllWs();
+    res.json({ ok: true, result, state: storeState });
+  } catch (err) {
+    res.status(502).json({
+      error: extractCleanErrorMessage(err, 'Voice note pipeline failed.'),
+    });
+  }
+});
+
+app.post('/api/bhashini/text-suite', async (req, res) => {
+  const text = String(req.body?.text || '').trim();
+  const targetLang = String(req.body?.targetLang || 'hi').trim().toLowerCase();
+  const transliterationMode = req.body?.transliterationMode === 'to_roman' ? 'to_roman' : 'to_native';
+
+  if (!text || text.length > 1500) {
+    res.status(400).json({ error: 'Enter between 1 and 1500 characters to run the language pipeline.' });
+    return;
+  }
+
+  try {
+    const result = await runTextSuitePipeline(ai, storeState, {
+      text,
+      targetLang,
+      transliterationMode,
+    });
+    storeState.actionTrace.unshift({
+      id: `act-${Date.now()}`,
+      timestampIso: new Date().toISOString(),
+      toolName: 'bhashini_text_suite',
+      summary: `Ran 9-stage text pipeline (${result.tld.langCode.toUpperCase()} → ${result.targetLang.toUpperCase()})`,
+      args: { transliterationMode, targetLang },
+      outcome: result.profanityCheck.safeToBroadcast ? 'success' : 'warning',
+      outcomeDetail: result.profanityCheck.safeToBroadcast
+        ? `TLD + PF + ITN + Transliteration + NMT + TN`
+        : `Profanity Filter masked ${result.profanityCheck.flaggedCount} term(s)`,
+      latencyMs: result.totalLatencyMs,
+      source: 'bhashini',
+    });
+    broadcastStateToAllWs();
+    res.json({ ok: true, result, state: storeState });
+  } catch (err) {
+    res.status(502).json({
+      error: extractCleanErrorMessage(err, 'Text language pipeline failed.'),
+    });
+  }
 });
 
 app.post('/api/outreach/offer', async (req, res) => {
-  const rawSpokenInput = String(req.body?.rawSpokenInput || '').trim().slice(0, 600);
+  const rawSpokenInputRaw = String(req.body?.rawSpokenInput || '').trim().slice(0, 600);
+  const pfOffer = runProfanityFilter(rawSpokenInputRaw);
+  const rawSpokenInput = pfOffer.cleanText;
   const rawTargetLangs = Array.isArray(req.body?.targetLanguages)
     ? req.body.targetLanguages.map((l: unknown) => String(l).toLowerCase())
     : ['hi', 'ta', 'mr'];

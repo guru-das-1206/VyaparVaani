@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   BarChart3,
   BookOpenCheck,
+  FileScan,
   Languages,
   Mic,
   Package,
@@ -11,7 +12,7 @@ import {
 import type { StoreState } from '../types';
 import { evaluateCreditRisk, evaluateStockStatus } from '../utils/storeDomain';
 
-export type WorkspaceTab = 'counter' | 'khata' | 'inventory' | 'bhashini' | 'impact';
+export type WorkspaceTab = 'counter' | 'khata' | 'inventory' | 'lab' | 'bhashini' | 'impact';
 
 interface SidebarProps {
   activeTab: WorkspaceTab;
@@ -63,6 +64,7 @@ export function Sidebar({
       icon: Package,
       meta: lowStockCount > 0 ? `${lowStockCount} low` : undefined,
     },
+    { id: 'lab', label: 'Bill & Voice Lab', icon: FileScan, meta: '15 AI' },
     { id: 'bhashini', label: 'Bhashini Outreach', icon: Languages },
     { id: 'impact', label: 'Impact & ROI', icon: BarChart3 },
   ];

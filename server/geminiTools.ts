@@ -45,13 +45,22 @@ export async function generateContentWithRetry(
   const modelsToTry =
     params.model === 'gemini-4-hydrogen'
       ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
-      : [params.model];
+      : params.model === 'gemini-3.1-flash-lite'
+        ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+        : [params.model];
 
   let lastError: unknown;
   for (const model of modelsToTry) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        return await ai.models.generateContent({ ...params, model });
+        const config =
+          model === 'gemini-3.1-flash-lite' && params.config && 'thinkingConfig' in params.config
+            ? (() => {
+                const { thinkingConfig: _drop, ...rest } = params.config as Record<string, unknown>;
+                return rest;
+              })()
+            : params.config;
+        return await ai.models.generateContent({ ...params, model, config });
       } catch (err) {
         lastError = err;
         const msg = extractCleanErrorMessage(err);
@@ -61,7 +70,7 @@ export async function generateContentWithRetry(
           msg.includes('high demand') ||
           msg.includes('429');
         if (!isTransient) throw err;
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
       }
     }
   }

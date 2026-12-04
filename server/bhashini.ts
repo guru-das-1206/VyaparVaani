@@ -63,13 +63,13 @@ function validateBhashiniUrl(rawUrl: string): string | null {
   return null;
 }
 
-function getSafeInferenceUrl(): string {
+export function getSafeInferenceUrl(): string {
   const raw = (process.env.BHASHINI_INFERENCE_URL || '').trim();
   if (!raw) return DEFAULT_INFERENCE_URL;
   return validateBhashiniUrl(raw) || DEFAULT_INFERENCE_URL;
 }
 
-function getBhashiniCredentials() {
+export function getBhashiniCredentials() {
   const userId = (process.env.BHASHINI_USER_ID || '').trim();
   const apiKey = (process.env.BHASHINI_API_KEY || '').trim();
   const secretId = (process.env.BHASHINI_SECRET_ID || '').trim();
@@ -109,12 +109,21 @@ function getTtsServiceIdForLanguage(langCode: string): string {
   return 'ai4bharat/indic-tts-coqui-indo_aryan-gpu--t4';
 }
 
+export type BhashiniPipelineTaskType =
+  | 'translation'
+  | 'tts'
+  | 'asr'
+  | 'transliteration'
+  | 'ocr'
+  | 'txt-lang-detection'
+  | 'audio-lang-detection';
+
 /**
  * Supports SIH / BHASHINI Udyat credentials (userID + secretId/ulcaApiKey)
  * by resolving the active Dhruva inference callback URL, auth header, and serviceId.
  */
-async function resolveDynamicPipelineConfig(params: {
-  taskType: 'translation' | 'tts';
+export async function resolveDynamicPipelineConfig(params: {
+  taskType: BhashiniPipelineTaskType;
   sourceLang: string;
   targetLang?: string;
 }): Promise<CachedPipelineConfig | null> {
@@ -128,25 +137,26 @@ async function resolveDynamicPipelineConfig(params: {
   }
 
   try {
-    const taskConfig =
-      params.taskType === 'translation'
-        ? {
-            taskType: 'translation',
-            config: {
-              language: {
-                sourceLanguage: params.sourceLang,
-                targetLanguage: params.targetLang || 'hi',
-              },
+    const needsTarget =
+      params.taskType === 'translation' || params.taskType === 'transliteration';
+    const taskConfig = needsTarget
+      ? {
+          taskType: params.taskType,
+          config: {
+            language: {
+              sourceLanguage: params.sourceLang,
+              targetLanguage: params.targetLang || 'hi',
             },
-          }
-        : {
-            taskType: 'tts',
-            config: {
-              language: {
-                sourceLanguage: params.sourceLang,
-              },
+          },
+        }
+      : {
+          taskType: params.taskType,
+          config: {
+            language: {
+              sourceLanguage: params.sourceLang,
             },
-          };
+          },
+        };
 
     const resp = await fetch(PIPELINE_CONFIG_URL, {
       method: 'POST',
@@ -324,7 +334,7 @@ export async function translateWithBhashiniOrFallback(
   const langLabel = langMeta ? `${langMeta.name} (${langMeta.nativeName})` : targetLang;
 
   let fallbackText = cleanText;
-  const fallbackModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const fallbackModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
   let lastErr: unknown;
   let succeeded = false;
   for (const model of fallbackModels) {
@@ -332,16 +342,17 @@ export async function translateWithBhashiniOrFallback(
       const response = await ai.models.generateContent({
         model,
         contents: `Translate the following Indian retail store message into natural, polite ${langLabel} script. Keep all currency amounts (₹), product names, and UPI links intact. Return ONLY the translated text without quotes or commentary.\n\nText:\n${cleanText}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
+        config:
+          model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : undefined,
       });
       fallbackText = (response.text || cleanText).trim();
       succeeded = true;
       break;
     } catch (err) {
       lastErr = err;
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 250));
     }
   }
   if (!succeeded && lastErr) {
