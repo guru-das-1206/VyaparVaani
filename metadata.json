@@ -1,0 +1,6 @@
+{
+  "name": "VyaparVaani",
+  "description": "Real-time Indian vernacular voice counter, khata credit risk, and inventory co-pilot powered by Gemini Live API and BHASHINI 22-language outreach.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
